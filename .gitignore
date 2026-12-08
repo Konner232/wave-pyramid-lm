@@ -1,0 +1,21 @@
+# Große Datensätze, Checkpoints & temporäre Logs (nicht auf GitHub hochladen)
+__pycache__/
+*.pyc
+data/
+runs/
+audio/data/
+audio/runs/
+trading/data/
+trading/runs/
+*.pt
+*.pth
+*.bin
+*.npz
+*.parquet
+*.tar.gz
+*_log.txt
+*.bak
+GITHUB_ANLEITUNG.md
+IDEEN.md
+ergebnis_*.txt
+run_*.bat
