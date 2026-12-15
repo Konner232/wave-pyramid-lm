@@ -46,6 +46,21 @@ class WaveConfig:
     use_qkv_resonance: bool = False   # Upgrade 1: gerichtete QKV-Resonanz statt symmetrischem Dreiecks-Voting
     use_swiglu: bool = False          # Upgrade 2: gegateter SwiGLU-Kanalmischer statt GELU-MLP
     use_standing_wave: bool = False   # Upgrade 3: gedämpfte komplexe stehende Welle (O(T log T) Parallel-Scan)
+    use_mera_entangler: bool = False  # Quantum 1: kausaler 2-Site unitärer MERA-Entangler über Dreiecksgrenzen
+    use_unitary_gate: bool = False    # Quantum 2: exaktes unitäres 3x3 Householder-Quanten-Gatter im Dreieck
+    use_born_readout: bool = False    # Quantum 3: Bornsche Mess-Regel log(|<phi_i | psi_t>|^2) am Ausgang
+
+
+def _mera_entangle(nr: torch.Tensor, ni: torch.Tensor, m_out: torch.Tensor, ent_off: int):
+    """Kausaler 2-Site unitärer MERA-Entangler (ausgelagert für speichersparendes Checkpointing)."""
+    m_th, m_ph = m_out.chunk(2, dim=-1)
+    m_th = m_th * 0.5
+    c_th, s_th = torch.cos(m_th), torch.sin(m_th)
+    c_ph, s_ph = torch.cos(m_ph), torch.sin(m_ph)
+    pr, pi = shift_right(nr, ent_off), shift_right(ni, ent_off)
+    rot_r = pr * c_ph - pi * s_ph
+    rot_i = pr * s_ph + pi * c_ph
+    return c_th * nr + s_th * rot_r, c_th * ni + s_th * rot_i
 
 
 def complex_parallel_scan(ar: torch.Tensor, ai: torch.Tensor, br: torch.Tensor, bi: torch.Tensor):
@@ -117,6 +132,16 @@ class WavePyramidLevel(nn.Module):
         self.use_qkv = cfg.use_qkv_resonance
         self.use_swiglu = cfg.use_swiglu
         self.use_standing = cfg.use_standing_wave
+        self.use_mera = cfg.use_mera_entangler
+        self.use_unitary = cfg.use_unitary_gate
+        if self.use_mera:
+            # Quantum 1: MERA-Entangler verschränkt benachbarte Positionen über Dreiecksgrenzen (unitär!)
+            self.mera_proj = nn.Linear(2 * D, 2 * D)
+        if self.use_unitary:
+            # Quantum 2: Komplexer Householder-Reflexionsvektor v in C^3 pro Kanal -> exaktes U(3)-Gatter
+            self.hh_re = nn.Parameter(torch.randn(3, D) * 0.5)
+            self.hh_im = nn.Parameter(torch.randn(3, D) * 0.5)
+            self.hh_phase = nn.Parameter(torch.zeros(3, D))
         if self.selective:
             # Inhaltsabhängige Wellensteuerung:
             #   theta (3*D): Empfänger-Position t stimmt die Phase für jede der 3 Ecken selbst ab
@@ -152,6 +177,18 @@ class WavePyramidLevel(nn.Module):
 
         # 1) Drei kausale Wellen: t, t-d, t-2d  -> (3,B,T,D), dann Phasendrehung (komplexe Multiplikation)
         d = self.dilation
+        if self.use_mera:
+            # Quantum 1: kausaler 2-Site unitärer MERA-Entangler zwischen t und t - max(1, d//2)
+            ent_off = max(1, d // 2)
+            m_out = self.mera_proj(n_cat)
+            if self.training:
+                nr, ni = torch.utils.checkpoint.checkpoint(
+                    _mera_entangle, nr, ni, m_out, ent_off, use_reentrant=False
+                )
+            else:
+                nr, ni = _mera_entangle(nr, ni, m_out, ent_off)
+            n_cat = torch.cat([nr, ni], dim=-1)
+
         wr, wi = self.w_re.view(3, 1, 1, D), self.w_im.view(3, 1, 1, D)
         if self.selective:
             c = self.ctrl(n_cat)
@@ -166,8 +203,26 @@ class WavePyramidLevel(nn.Module):
             th = theta.view(B, T, 3, D).permute(2, 0, 1, 3)  # (3,B,T,D)
             cr, ci = torch.cos(th), torch.sin(th)
             wr, wi = wr * cr - wi * ci, wr * ci + wi * cr     # statische * dynamische Phase
-        Ur = Sr * wr - Si * wi
-        Ui = Sr * wi + Si * wr
+        if self.use_unitary:
+            # Quantum 2: Exaktes unitäres 3x3 Householder-Quanten-Gatter U = D_phase * (I - 2 v v^H / ||v||^2)
+            # Erhält die gesamte Wellen-Energie im Dreieck exakt (||U z||^2 = ||z||^2)!
+            vr = self.hh_re.view(3, 1, 1, D)
+            vi = self.hh_im.view(3, 1, 1, D)
+            v_norm2 = (vr * vr + vi * vi).sum(0, keepdim=True) + 1e-6
+            # v^H * S = sum_j conj(v_j) * S_j
+            dot_r = (vr * Sr + vi * Si).sum(0, keepdim=True) / v_norm2
+            dot_i = (vr * Si - vi * Sr).sum(0, keepdim=True) / v_norm2
+            # H * S = S - 2 * v * (v^H S)
+            hr = Sr - 2.0 * (vr * dot_r - vi * dot_i)
+            hi = Si - 2.0 * (vr * dot_i + vi * dot_r)
+            # Phasen-Diagonale e^{i*gamma} (ebenfalls streng unitär)
+            ph = self.hh_phase.view(3, 1, 1, D)
+            cp, sp = torch.cos(ph), torch.sin(ph)
+            Ur = hr * cp - hi * sp
+            Ui = hr * sp + hi * cp
+        else:
+            Ur = Sr * wr - Si * wi
+            Ui = Sr * wi + Si * wr
 
         # 2) Gewichtung der 3 Ecken: entweder gerichtete QKV-Resonanz (Upgrade 1) oder Dreiecks-Voting
         Ur_h = Ur.view(3, B, T, H, dh)
@@ -245,6 +300,9 @@ class WavePyramidLM(nn.Module):
             str(i): Block(GPTConfig(n_embd=2 * cfg.d_wave, n_head=cfg.attn_heads, rope=cfg.attn_rope)) for i in cfg.attn_after
         })
         self.final_norm = ComplexRMSNorm(cfg.d_wave)
+        self.use_born = cfg.use_born_readout
+        if self.use_born:
+            self.born_temp = nn.Parameter(torch.tensor(1.5))
         self.head = nn.Linear(2 * cfg.d_wave, cfg.vocab_size, bias=False)
         self.head.weight = self.emb.weight  # Gewichte teilen
         self.apply(self._init)
@@ -271,6 +329,25 @@ class WavePyramidLM(nn.Module):
             if str(i) in self.attn:
                 re, im = self.attn[str(i)](torch.cat([re, im], dim=-1)).chunk(2, dim=-1)
         re, im = self.final_norm(re, im)
+        if self.use_born:
+            # Quantum 3: Bornsche Mess-Regel P(i) ~ |<phi_i | psi_t>|^2
+            er, ei = self.emb.weight.chunk(2, dim=-1)  # (V, D)
+            scale = 1.0 / math.sqrt(self.cfg.d_wave)
+            if targets is not None:
+                # Chunked über Zeit (1024 Tokens), damit kein (B, 8192, 32000)-Zwischentensor den VRAM sprengt
+                loss_sum, count = 0.0, 0
+                for s in range(0, re.shape[1], 1024):
+                    rc, ic, tc = re[:, s:s + 1024], im[:, s:s + 1024], targets[:, s:s + 1024]
+                    ov_r = (F.linear(rc, er) + F.linear(ic, ei)) * scale
+                    ov_i = (F.linear(ic, er) - F.linear(rc, ei)) * scale
+                    lc = self.born_temp * torch.log(ov_r.float() ** 2 + ov_i.float() ** 2 + 1e-4)
+                    loss_sum = loss_sum + F.cross_entropy(lc.view(-1, lc.size(-1)), tc.view(-1), reduction="sum")
+                    count += tc.numel()
+                return None, loss_sum / count
+            ov_r = (F.linear(re, er) + F.linear(im, ei)) * scale
+            ov_i = (F.linear(im, er) - F.linear(re, ei)) * scale
+            logits = self.born_temp * torch.log(ov_r.float() ** 2 + ov_i.float() ** 2 + 1e-4)
+            return logits, None
         logits = self.head(torch.cat([re, im], dim=-1))
         loss = None
         if targets is not None:

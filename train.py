@@ -88,6 +88,18 @@ def position_bins(model, val, B, T, device, iters=30, bins=8):
 def build(name, vocab, T, size, long=False):
     if name == "transformer_rope":
         return GPT(GPTConfig(vocab_size=vocab, block_size=T, rope=True))
+    if name == "hybrid_mera":
+        return WavePyramidLM(WaveConfig(vocab_size=vocab, block_size=T, mlp_mult=2.5,
+                                        dilations=(1, 3, 9, 27, 81, 243, 729, 2187, 6561), attn_after=(4, 8),
+                                        attn_rope=True, use_mera_entangler=True))
+    if name == "hybrid_unitary":
+        return WavePyramidLM(WaveConfig(vocab_size=vocab, block_size=T, mlp_mult=3.0,
+                                        dilations=(1, 3, 9, 27, 81, 243, 729, 2187, 6561), attn_after=(4, 8),
+                                        attn_rope=True, use_unitary_gate=True))
+    if name == "hybrid_born":
+        return WavePyramidLM(WaveConfig(vocab_size=vocab, block_size=T, mlp_mult=3.0,
+                                        dilations=(1, 3, 9, 27, 81, 243, 729, 2187, 6561), attn_after=(4, 8),
+                                        attn_rope=True, use_born_readout=True))
     if name == "hybrid_v2":
         return WavePyramidLM(WaveConfig(vocab_size=vocab, block_size=T, mlp_mult=2.0,
                                         dilations=(1, 3, 9, 27, 81, 243, 729, 2187, 6561), attn_after=(4, 8),
@@ -128,7 +140,8 @@ def build(name, vocab, T, size, long=False):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", choices=["wave", "transformer", "hybrid", "transformer_rope", "hybrid_rope",
-                                        "hybrid_qkv", "hybrid_swiglu", "hybrid_standing", "hybrid_v2"], required=True)
+                                        "hybrid_qkv", "hybrid_swiglu", "hybrid_standing", "hybrid_v2",
+                                        "hybrid_mera", "hybrid_unitary", "hybrid_born"], required=True)
     ap.add_argument("--data", default="", help="Unterordner von data/ mit train.bin/val.bin (z.B. long)")
     ap.add_argument("--long_len", type=int, default=4096)
     ap.add_argument("--tag", default="", help="Zusatz im Laufnamen")

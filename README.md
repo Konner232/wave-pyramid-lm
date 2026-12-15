@@ -48,32 +48,37 @@ All language models were evaluated under **strictly fair conditions**:
 | Seq. Length | Budget | Model | Params | Speed (tok/s) | Tokens Seen | `val_loss` ↓ | Perplexity ↓ |
 |---:|---:|---|---:|---:|---:|---:|---:|
 | 8,192 | 3.9 h | **Modern Transformer (RoPE)** | 81.3M | 36,133 | 507.5M | **3.100** | **22.2** |
-| 8,192 | 3.9 h | **Hybrid + RoPE** | 83.9M | 42,176 *(+17%)* | 592.4M | 3.213 | 24.9 |
+| 8,192 | 3.9 h | **Hybrid + MERA Entangler** *(Best 8k Hybrid)* | 84.0M | **41,280** *(+14%)* | **579.6M** | **3.179** | **24.0** |
+| 8,192 | 3.9 h | Hybrid + RoPE | 83.9M | 42,176 *(+17%)* | 592.4M | 3.213 | 24.9 |
 | 8,192 | 3.9 h | Hybrid (no RoPE) | 83.9M | 43,642 | 613.0M | 3.312 | 27.4 |
 | 8,192 | 3.9 h | Pure WavePyramidLM | 84.8M | **45,393** *(+26%)* | 637.6M | 3.693 | 40.1 |
 | 8,192 | 3.9 h | Simple Transformer (learned pos.) | 87.6M | 37,293 | 523.8M | 4.133 | 62.4 |
 | **16,384** | **4.0 h** | **Hybrid + RoPE** 🥇 | 83.9M | **37,240** *(+48%)* | **536.7M** | **3.246** | **25.7** |
 | **16,384** | **4.0 h** | **Hybrid + SwiGLU** 🥈 | 83.9M | **35,558** *(+42%)* | **512.5M** | **3.262** | **26.1** |
+| **16,384** | **4.0 h** | **Hybrid + MERA Entangler** 🥉 | 84.0M | **35,150** *(+40%)* | **506.4M** | **3.271** | **26.3** |
 | **16,384** | **4.0 h** | Modern Transformer (RoPE) | 81.3M | 25,093 | 361.7M | 3.289 | 26.8 |
 | **16,384** | **4.0 h** | Hybrid v2 (QKV + SwiGLU) | 83.9M | 22,673 *(VRAM spill)* | 326.8M | 3.417 | 30.5 |
 
-**Key Takeaway:** At **16,384 tokens**, the scaling crossover flips in favor of the wave hybrid. **Two independent hybrid variants** (`hybrid_rope` and `hybrid_swiglu`) outperform the modern RoPE Transformer on the same consumer GPU in both throughput (**+42% to +48%**) and validation loss (**3.246** / **3.262** vs. **3.289**). Position-binned loss for `hybrid_rope` decreases monotonically all the way to the end of the 16k window (`3.30 → 3.13`).
+**Key Takeaway:** At **16,384 tokens**, the scaling crossover flips decisively in favor of the wave hybrid. **Three independent hybrid variants** (`hybrid_rope`, `hybrid_swiglu`, and `hybrid_mera`) outperform the modern RoPE Transformer on the same consumer GPU in both throughput (**+40% to +48%**) and validation loss (**3.246 / 3.262 / 3.271** vs. **3.289**). At 8,192 tokens, adding the quantum-inspired **MERA Entangler** sets a new hybrid record (**3.179**, perplexity **24.0**).
 
 ---
 
-## 3. Systematic Ablation Study (1.0 h at 8,192 Tokens)
+## 3. Systematic Ablation Study (8 Variants, 1.0 h at 8,192 Tokens)
 
-To isolate which architectural additions genuinely help and which hurt, each upgrade was tested individually at matched parameter count (~83.9M) and equal 1-hour compute budget:
+To isolate which architectural and quantum-inspired additions genuinely help and which hurt, all variants were tested individually at matched parameter count (~83.9–84.0M) and equal 1-hour compute budget:
 
 ![1h Ablation Study](docs/figures/fig2_ablation_study.png)
 
 | Variant (1.0 h, 8,192 tokens) | Params | Speed (tok/s) | `val_loss` ↓ | Δ vs. Baseline | Verdict |
 |---|---:|---:|---:|---:|---|
-| **SwiGLU only (`hybrid_swiglu`)** | 83.9M | 43,314 | **3.710** | **−0.113** | Strong early gain; slightly behind `hybrid_rope` over 4 h at 16k |
-| **QKV Resonance only (`hybrid_qkv`)** | 83.9M | **45,171** | **3.782** | **−0.041** | Fast at 8k, but shrinks MLP budget & causes VRAM spill at 16k |
+| **MERA Entangler (`hybrid_mera`)** 🥇 | 84.0M | 40,168 | **3.647** | **−0.176** | **#1 ablation winner!** Causal unitary 2-site entanglement across triangle seams; new 8k record (`3.179`) |
+| **SwiGLU only (`hybrid_swiglu`)** 🥈 | 83.9M | 43,314 | **3.710** | **−0.113** | Strong #2 with zero extra VRAM/params |
+| QKV Resonance only (`hybrid_qkv`) | 83.9M | **45,171** | 3.782 | −0.041 | Fast at 8k, but shrinks MLP budget & causes VRAM spill at 16k |
 | Combined QKV + SwiGLU (`hybrid_v2`) | 83.9M | 43,951 | 3.784 | −0.039 | Loses to SwiGLU alone & slows sharply at 16k |
-| Baseline (`hybrid_rope`) | 83.9M | 43,607 | 3.823 | ±0.000 | Simplest & strongest overall winner over 4 h at 16k (`3.246`) |
+| Baseline (`hybrid_rope`) | 83.9M | 43,607 | 3.823 | ±0.000 | Simplest & fastest overall winner over 4 h at 16k (`3.246`) |
+| Unitary 3×3 Householder Gate (`hybrid_unitary`) | 84.0M | 37,666 | 3.826 | +0.003 | Discarded — no quality gain, −14% slower |
 | Standing Wave Scan (`hybrid_standing`) | 84.0M | 27,213 *(−38%)* | 3.925 | +0.102 | Discarded — parallel scan too slow without a custom CUDA kernel |
+| Born Rule Readout (`hybrid_born`) | 83.9M | 30,868 | 4.444 | +0.621 | Discarded — squaring modulus loses phase sign information |
 
 **Lesson Learned:** Simplicity and memory efficiency beat added complexity. The original triangle majority voting without extra QKV projection matrices remained the fastest and strongest design at 16k context.
 

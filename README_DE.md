@@ -48,32 +48,37 @@ Alle Sprachmodelle wurden unter **streng fairen Bedingungen** trainiert und ausg
 | Sequenzlänge | Zeitbudget | Modell | Parameter | Tempo (Wortteile/s) | Gesehene Tokens | `val_loss` ↓ | Perplexität ↓ |
 |---:|---:|---|---:|---:|---:|---:|---:|
 | 8.192 | 3,9 h | **Moderner Transformer (RoPE)** | 81,3 Mio. | 36.133 | 507,5 Mio. | **3,100** | **22,2** |
-| 8.192 | 3,9 h | **Hybrid + RoPE** | 83,9 Mio. | 42.176 *(+17 %)* | 592,4 Mio. | 3,213 | 24,9 |
+| 8.192 | 3,9 h | **Hybrid + MERA-Entangler** *(8k-Hybrid-Rekord)* | 84,0 Mio. | **41.280** *(+14 %)* | **579,6 Mio.** | **3,179** | **24,0** |
+| 8.192 | 3,9 h | Hybrid + RoPE | 83,9 Mio. | 42.176 *(+17 %)* | 592,4 Mio. | 3,213 | 24,9 |
 | 8.192 | 3,9 h | Hybrid (ohne RoPE) | 83,9 Mio. | 43.642 | 613,0 Mio. | 3,312 | 27,4 |
 | 8.192 | 3,9 h | Reine Wellen-Pyramide | 84,8 Mio. | **45.393** *(+26 %)* | 637,6 Mio. | 3,693 | 40,1 |
 | 8.192 | 3,9 h | Einfacher Transformer (gelernte Pos.) | 87,6 Mio. | 37.293 | 523,8 Mio. | 4,133 | 62,4 |
 | **16.384** | **4,0 h** | **Hybrid + RoPE** 🥇 | 83,9 Mio. | **37.240** *(+48 %)* | **536,7 Mio.** | **3,246** | **25,7** |
 | **16.384** | **4,0 h** | **Hybrid + SwiGLU** 🥈 | 83,9 Mio. | **35.558** *(+42 %)* | **512,5 Mio.** | **3,262** | **26,1** |
+| **16.384** | **4,0 h** | **Hybrid + MERA-Entangler** 🥉 | 84,0 Mio. | **35.150** *(+40 %)* | **506,4 Mio.** | **3,271** | **26,3** |
 | **16.384** | **4,0 h** | Moderner Transformer (RoPE) | 81,3 Mio. | 25.093 | 361,7 Mio. | 3,289 | 26,8 |
 | **16.384** | **4,0 h** | Hybrid v2 (QKV + SwiGLU) | 83,9 Mio. | 22.673 *(VRAM-Spill)* | 326,8 Mio. | 3,417 | 30,5 |
 
-**Kernaussage:** Bei **16.384 Wortteilen** ist der Kipppunkt erreicht. Gleich **zwei unabhängige Hybrid-Varianten** (`hybrid_rope` und `hybrid_swiglu`) schlagen den modernen RoPE-Transformer auf derselben Consumer-GPU sowohl beim Durchsatz (**+42 % bis +48 %**) als auch beim Validierungs-Loss (**3,246** bzw. **3,262** vs. **3,289**). Der Positions-Loss von `hybrid_rope` sinkt dabei kontinuierlich bis ans Ende des 16k-Kontexts (`3,30 → 3,13`).
+**Kernaussage:** Bei **16.384 Wortteilen** kippt das Rennen eindeutig zugunsten des Wellen-Hybrids. Gleich **drei unabhängige Hybrid-Varianten** (`hybrid_rope`, `hybrid_swiglu` und `hybrid_mera`) schlagen den modernen RoPE-Transformer auf derselben Consumer-GPU sowohl beim Durchsatz (**+40 % bis +48 %**) als auch beim Validierungs-Loss (**3,246 / 3,262 / 3,271** vs. **3,289**). Bei 8.192 Wortteilen setzt der quanten-inspirierte **MERA-Entangler** mit **3,179** (Perplexität **24,0**) einen neuen Hybrid-Rekord.
 
 ---
 
-## 3. Systematische Ablationsstudie (Ausschlussverfahren)
+## 3. Systematische Ablationsstudie (8 Varianten, 1,0 h bei 8.192 Wortteilen)
 
-Um gezielt zu prüfen, welche Erweiterungen wirklich helfen und welche bremsen, wurden drei Architektur-Upgrades **einzeln** bei exakt gleicher Parameterzahl (~83,9 Mio.), gleicher Textlänge (8.192) und gleichem 1,0-Stunden-Budget getestet:
+Um gezielt zu prüfen, welche klassischen und quanten-inspirierten Erweiterungen wirklich helfen und welche bremsen, wurden alle Varianten **einzeln** bei exakt gleicher Parameterzahl (~83,9–84,0 Mio.) und gleichem 1,0-Stunden-Budget getestet:
 
 ![1h-Ablationsstudie](docs/figures/fig2_ablation_study.png)
 
 | Variante (1,0 h, 8.192 Wortteile) | Parameter | Tempo (Wortteile/s) | `val_loss` ↓ | Δ zur Referenz | Fazit |
 |---|---:|---:|---:|---:|---|
-| **Nur SwiGLU (`hybrid_swiglu`)** | 83,9 Mio. | 43.314 | **3,710** | **−0,113** | Starke Verbesserung im Kurzzeit-Lauf; bei 4 h / 16k knapp hinter `hybrid_rope` |
-| **Nur QKV-Resonanz (`hybrid_qkv`)** | 83,9 Mio. | **45.171** | **3,782** | **−0,041** | Schnell bei 8k, aber schrumpft MLP-Kapazität & verursacht VRAM-Spill bei 16k |
+| **MERA-Entangler (`hybrid_mera`)** 🥇 | 84,0 Mio. | 40.168 | **3,647** | **−0,176** | **Klarer #1-Sieger!** Kausale unitäre 2-Site-Verschränkung über Dreiecksgrenzen; neuer 8k-Rekord (`3,179`) |
+| **Nur SwiGLU (`hybrid_swiglu`)** 🥈 | 83,9 Mio. | 43.314 | **3,710** | **−0,113** | Starke #2 ohne Mehrbedarf bei Parametern oder VRAM |
+| Nur QKV-Resonanz (`hybrid_qkv`) | 83,9 Mio. | **45.171** | 3,782 | −0,041 | Schnell bei 8k, aber schrumpft MLP-Kapazität & verursacht VRAM-Spill bei 16k |
 | Kombi QKV + SwiGLU (`hybrid_v2`) | 83,9 Mio. | 43.951 | 3,784 | −0,039 | Kombination verliert gegen SwiGLU allein & bremst bei 16k massiv ein |
 | Referenz (`hybrid_rope`) | 83,9 Mio. | 43.607 | 3,823 | ±0,000 | Bleibt über 4 h bei 16k der schnellste & beste Gesamt-Sieger (`3,246`) |
-| Nur Stehende Welle (`hybrid_standing`) | 84,0 Mio. | 27.213 *(−38 %)* | 3,925 | +0,102 | Verworfen – Parallel-Scan ohne eigenen CUDA-Kernel zu langsam |
+| Unitäres 3×3-Gatter (`hybrid_unitary`) | 84,0 Mio. | 37.666 | 3,826 | +0,003 | Verworfen – kein Qualitätsgewinn, −14 % langsamer |
+| Stehende Welle (`hybrid_standing`) | 84,0 Mio. | 27.213 *(−38 %)* | 3,925 | +0,102 | Verworfen – Parallel-Scan ohne eigenen CUDA-Kernel zu langsam |
+| Bornsche Mess-Regel (`hybrid_born`) | 83,9 Mio. | 30.868 | 4,444 | +0,621 | Verworfen – Quadrieren des Betrags verliert Phasen-Vorzeichen |
 
 **Wichtige Lehre:** Einfachheit und Speichereffizienz schlagen Komplexität. Das originale Dreiecks-Mehrheits-Voting ohne zusätzliche QKV-Projektionsmatrizen blieb bei 16.384 Wortteilen die stärkste Lösung.
 
