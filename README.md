@@ -17,7 +17,8 @@ This repository intentionally preserves the **entire iterative research process*
 2. **Stage 2 – Hybrid + RoPE (`8k → 16k`):** Adding 2 sparse RoPE attention layers (75% fewer than the baseline) achieves the **first wall-clock quality crossover at 16,384 tokens** (`val_loss 3.246` vs. `3.289`, `+48%` faster).
 3. **Stage 3 – 9-Variant Ablation Study (Classical & Quantum-Inspired):** Tested SwiGLU, QKV resonance, parallel complex scan, unitary 3×3 Householder gates, Born-rule readout, and **MERA Entanglers** individually; eliminated slow/weak ideas and identified **MERA + SwiGLU** as the clear #1 (`−0.188` loss in 1h).
 4. **Stage 4 – Custom Fused Triton GPU Kernel (`wave_triton.py`):** Fused the entire triangle wave step into a single SRAM/register kernel (verified to `~1e-6` float32 precision), cutting VRAM (`−1.4` to `−2.4 GB`) and boosting 16k throughput to **+58% to +69%** over the modern RoPE Transformer.
-5. **Final Result (`hybrid_mera_triton` at 16,384 tokens, 4.0 h):** **`val_loss 3.169` (Perplexity `23.8`) vs. Modern RoPE Transformer `3.289` (`26.8`)** — a decisive **`−0.120` loss (`−3.0` PPL)** win at **+58% higher throughput** on a single RTX 4070!
+5. **Stage 5 – 16k Breakthrough (`hybrid_mera_triton` at 16,384 tokens, 4.0 h):** **`val_loss 3.169` (Perplexity `23.8`) vs. Modern RoPE Transformer `3.289` (`26.8`)** — a decisive **`−0.120` loss (`−3.0` PPL)** win at **+58% higher throughput** on a single RTX 4070.
+6. **Stage 6 – Head-to-Head vs. SOTA Linear-Time Hybrid (`Gated DeltaNet` [FLA]):** Tested against a matched 84.2M-param **Gated DeltaNet Hybrid** (Yang et al., ICLR 2025 / Qwen3-Next architecture, official `flash-linear-attention` Triton kernel, identical 9+2 hybrid layout & 4.0 h budget). Result: **`hybrid_mera_triton` wins both speed and wall-clock quality** — **`3.169` vs. `3.191`** (`PPL 23.8` vs. `24.3`) at **+60% higher throughput** (`39.7k` vs. `24.8k tok/s`)!
 
 ---
 
@@ -64,15 +65,16 @@ All language models were evaluated under **strictly fair conditions**:
 | 8,192 | 3.9 h | Hybrid (no RoPE) | 83.9M | 43,642 | 613.0M | 3.312 | 27.4 |
 | 8,192 | 3.9 h | Pure WavePyramidLM | 84.8M | **45,393** *(+26%)* | 637.6M | 3.693 | 40.1 |
 | 8,192 | 3.9 h | Simple Transformer (learned pos.) | 87.6M | 37,293 | 523.8M | 4.133 | 62.4 |
-| **16,384** | **4.0 h** | **Hybrid + MERA + SwiGLU + Triton** 🥇 | 83.9M | **39,654** *(+58%)* | **571.4M** | **3.169** | **23.8** |
-| **16,384** | **4.0 h** | **Hybrid + Triton** 🥈 | 83.9M | **42,320** *(+69%)* | **609.8M** | **3.235** | **25.4** |
+| **16,384** | **4.0 h** | **Hybrid + MERA + SwiGLU + Triton** 🥇 | 83.9M | **39,654** *(+58% vs. TF / +60% vs. GDN)* | **571.4M** | **3.169** | **23.8** |
+| **16,384** | **4.0 h** | **Gated DeltaNet Hybrid (`fla` Triton)** 🥈 | 84.2M | 24,843 *(−1% vs. TF)* | 358.1M | **3.191** | **24.3** |
+| **16,384** | **4.0 h** | **Hybrid + Triton** 🥉 | 83.9M | **42,320** *(+69% vs. TF / +70% vs. GDN)* | **609.8M** | **3.235** | **25.4** |
 | **16,384** | **4.0 h** | Hybrid + RoPE *(PyTorch)* | 83.9M | 37,240 *(+48%)* | 536.7M | 3.246 | 25.7 |
 | **16,384** | **4.0 h** | Hybrid + SwiGLU *(PyTorch)* | 83.9M | 35,558 *(+42%)* | 512.5M | 3.262 | 26.1 |
 | **16,384** | **4.0 h** | Hybrid + MERA *(PyTorch)* | 84.0M | 35,140 *(+40%)* | 506.4M | 3.271 | 26.3 |
 | **16,384** | **4.0 h** | Modern Transformer (RoPE + FlashAttn) | 81.3M | 25,093 | 361.7M | 3.289 | 26.8 |
 | **16,384** | **4.0 h** | Hybrid v2 (QKV + SwiGLU) | 83.9M | 22,673 *(VRAM spill)* | 326.8M | 3.417 | 30.5 |
 
-**Key Takeaway:** At **16,384 tokens**, **five independent wave-hybrid runs** outperform the modern RoPE Transformer. Combining our best architectural findings (**MERA Entangler + SwiGLU**) with our custom **Fused Triton GPU Kernel** (`hybrid_mera_triton`) achieves **`val_loss 3.169` (PPL `23.8`) vs. `3.289` (`26.8`)** — a decisive **`−0.120` loss improvement** at **+58% higher throughput** (`39.7k` vs. `25.1k tok/s`), reaching `3.079` at document positions 10k–12k.
+**Key Takeaway (Honest Analysis):** At **16,384 tokens**, **`hybrid_mera_triton` beats BOTH the Modern RoPE Transformer (`3.169` vs. `3.289`, +58% speed) AND a matched SOTA Gated DeltaNet Hybrid (`3.169` vs. `3.191`, +60% speed)** under equal wall-clock compute. *Nuance:* Per token seen, Gated DeltaNet is extraordinarily sample-efficient (reaching `3.191` in only `358.1M` tokens), whereas WavePyramidLM eliminates the $H \times d_h \times d_h$ recurrent state matrix entirely — running **+60% faster** (`39.7k` vs. `24.8k tok/s`) and achieving both lower overall loss (`3.169`) and lower deep-context loss at positions 10k–12k (`3.079` vs. `3.145`).
 
 ---
 

@@ -15,7 +15,8 @@ Dieses Repository dokumentiert bewusst den **vollständigen, schrittweisen Forsc
 2. **Stufe 2 – Hybrid + RoPE (`8k → 16k`):** 2 punktuelle RoPE-Attention-Schichten (75 % weniger als im Vergleichs-Transformer) erreichen bei **16.384 Wortteilen den ersten Qualitäts-Kipppunkt** (`val_loss 3,246` vs. `3,289`, `+48 %` schneller).
 3. **Stufe 3 – 9-Varianten-Ablation (Klassisch & Quanten-Inspiriert):** SwiGLU, QKV-Resonanz, paralleler Scan, unitäres 3×3-Gatter, Bornsche Messung und **MERA-Entangler** einzeln getestet; schwache Ideen gestrichen und **MERA + SwiGLU** als klaren #1-Sieger identifiziert (`−0,188` Loss in 1 h).
 4. **Stufe 4 – Eigener Fused Triton-GPU-Kernel (`wave_triton.py`):** Verschmilzt den gesamten Dreiecks-Wellen-Schritt in einen einzigen SRAM-/Register-Kernel (mathematisch auf `~10⁻⁶` geprüft), senkt den VRAM (`−1,4` bis `−2,4 GB`) und hebt das 16k-Tempo auf **+58 % bis +69 %** gegenüber dem modernen RoPE-Transformer.
-5. **Endergebnis (`hybrid_mera_triton` bei 16.384 Wortteilen, 4,0 h):** **`val_loss 3,169` (Perplexität `23,8`) vs. Moderner RoPE-Transformer `3,289` (`26,8`)** – ein klarer Vorsprung von **`−0,120` Loss (`−3,0` PPL)** bei **+58 % höherem Durchsatz** auf einer einzelnen RTX 4070!
+5. **Stufe 5 – 16k-Durchbruch (`hybrid_mera_triton` bei 16.384 Wortteilen, 4,0 h):** **`val_loss 3,169` (Perplexität `23,8`) vs. Moderner RoPE-Transformer `3,289` (`26,8`)** – ein klarer Vorsprung von **`−0,120` Loss (`−3,0` PPL)** bei **+58 % höherem Durchsatz** auf einer einzelnen RTX 4070.
+6. **Stufe 6 – Direktvergleich gegen SOTA Linear-Time Hybrid (`Gated DeltaNet` [FLA]):** Getestet gegen einen exakt angepassten 84,2M-Parameter **Gated DeltaNet Hybrid** (Yang et al., ICLR 2025 / Qwen3-Next-Architektur, offizieller `flash-linear-attention`-Triton-Kernel, identisches 9+2-Layout & 4,0-h-Budget). Ergebnis: **`hybrid_mera_triton` gewinnt bei Tempo UND Qualität** – **`3,169` vs. `3,191`** (`PPL 23,8` vs. `24,3`) bei **+60 % höherem Durchsatz** (`39,7k` vs. `24,8k` Wortteile/s)!
 
 ---
 
@@ -64,15 +65,16 @@ Alle Sprachmodelle wurden unter **streng fairen Bedingungen** trainiert und ausg
 | 8.192 | 3,9 h | Hybrid (ohne RoPE) | 83,9 Mio. | 43.642 | 613,0 Mio. | 3,312 | 27,4 |
 | 8.192 | 3,9 h | Reine Wellen-Pyramide | 84,8 Mio. | **45.393** *(+26 %)* | 637,6 Mio. | 3,693 | 40,1 |
 | 8.192 | 3,9 h | Einfacher Transformer (gelernte Pos.) | 87,6 Mio. | 37.293 | 523,8 Mio. | 4,133 | 62,4 |
-| **16.384** | **4,0 h** | **Hybrid + MERA + SwiGLU + Triton** 🥇 | 83,9 Mio. | **39.654** *(+58 %)* | **571,4 Mio.** | **3,169** | **23,8** |
-| **16.384** | **4,0 h** | **Hybrid + Triton** 🥈 | 83,9 Mio. | **42.320** *(+69 %)* | **609,8 Mio.** | **3,235** | **25,4** |
+| **16.384** | **4,0 h** | **Hybrid + MERA + SwiGLU + Triton** 🥇 | 83,9 Mio. | **39.654** *(+58 % vs. TF / +60 % vs. GDN)* | **571,4 Mio.** | **3,169** | **23,8** |
+| **16.384** | **4,0 h** | **Gated DeltaNet Hybrid (`fla` Triton)** 🥈 | 84,2 Mio. | 24.843 *(−1 % vs. TF)* | 358,1 Mio. | **3,191** | **24,3** |
+| **16.384** | **4,0 h** | **Hybrid + Triton** 🥉 | 83,9 Mio. | **42.320** *(+69 % vs. TF / +70 % vs. GDN)* | **609,8 Mio.** | **3,235** | **25,4** |
 | **16.384** | **4,0 h** | Hybrid + RoPE *(PyTorch)* | 83,9 Mio. | 37.240 *(+48 %)* | 536,7 Mio. | 3,246 | 25,7 |
 | **16.384** | **4,0 h** | Hybrid + SwiGLU *(PyTorch)* | 83,9 Mio. | 35.558 *(+42 %)* | 512,5 Mio. | 3,262 | 26,1 |
 | **16.384** | **4,0 h** | Hybrid + MERA *(PyTorch)* | 84,0 Mio. | 35.140 *(+40 %)* | 506,4 Mio. | 3,271 | 26,3 |
 | **16.384** | **4,0 h** | Moderner Transformer (RoPE + FlashAttn) | 81,3 Mio. | 25.093 | 361,7 Mio. | 3,289 | 26,8 |
 | **16.384** | **4,0 h** | Hybrid v2 (QKV + SwiGLU) | 83,9 Mio. | 22.673 *(VRAM-Spill)* | 326,8 Mio. | 3,417 | 30,5 |
 
-**Kernaussage:** Bei **16.384 Wortteilen** schlagen gleich **fünf unabhängige Wellen-Hybrid-Läufe** den modernen RoPE-Transformer. Die Kombination unserer besten Architektur-Funde (**MERA-Entangler + SwiGLU**) mit dem eigenen **Fused Triton-GPU-Kernel** (`hybrid_mera_triton`) erreicht **`val_loss 3,169` (PPL `23,8`) vs. `3,289` (`26,8`)** – ein massiver Vorsprung von **`−0,120` Loss** bei **+58 % höherem Durchsatz** (`39,7k` vs. `25,1k` Wortteile/s), bis hinunter auf `3,079` bei Textposition 10k–12k.
+**Kernaussage (ehrliche Einordnung):** Bei **16.384 Wortteilen** schlägt **`hybrid_mera_triton` SOWOHL den modernen RoPE-Transformer (`3,169` vs. `3,289`, +58 % Tempo) ALS AUCH den SOTA Gated DeltaNet Hybrid (`3,169` vs. `3,191`, +60 % Tempo)** bei gleichem Zeitbudget. *Wichtige Nuance:* Pro einzelnem gesehenen Token ist Gated DeltaNet enorm dateneffizient (`3,191` nach nur `358,1` Mio. Tokens); die Wellen-Pyramide verzichtet dagegen komplett auf eine $H \times d_h \times d_h$-Zustandsmatrix, läuft dadurch **+60 % schneller** (`39,7k` vs. `24,8k` Wortteile/s) und erzielt im selben Rechenbudget sowohl den besseren Gesamt-Loss (`3,169`) als auch den besseren Tiefenkontext-Loss bei Position 10k–12k (`3,079` vs. `3,145`).
 
 ---
 

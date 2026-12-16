@@ -88,6 +88,9 @@ def position_bins(model, val, B, T, device, iters=30, bins=8):
 def build(name, vocab, T, size, long=False):
     if name == "transformer_rope":
         return GPT(GPTConfig(vocab_size=vocab, block_size=T, rope=True))
+    if name == "hybrid_gdn":
+        from model_gdn import GDNConfig, GatedDeltaNetHybridLM
+        return GatedDeltaNetHybridLM(GDNConfig(vocab_size=vocab, block_size=T))
     if name == "hybrid_triton":
         return WavePyramidLM(WaveConfig(vocab_size=vocab, block_size=T, mlp_mult=3.0,
                                         dilations=(1, 3, 9, 27, 81, 243, 729, 2187, 6561), attn_after=(4, 8),
@@ -154,7 +157,7 @@ def main():
     ap.add_argument("--model", choices=["wave", "transformer", "hybrid", "transformer_rope", "hybrid_rope",
                                         "hybrid_qkv", "hybrid_swiglu", "hybrid_standing", "hybrid_v2",
                                         "hybrid_mera", "hybrid_unitary", "hybrid_born", "hybrid_mera_swiglu",
-                                        "hybrid_triton", "hybrid_mera_triton"], required=True)
+                                        "hybrid_triton", "hybrid_mera_triton", "hybrid_gdn"], required=True)
     ap.add_argument("--data", default="", help="Unterordner von data/ mit train.bin/val.bin (z.B. long)")
     ap.add_argument("--long_len", type=int, default=4096)
     ap.add_argument("--tag", default="", help="Zusatz im Laufnamen")
