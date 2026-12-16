@@ -62,20 +62,20 @@ def fig1_scaling_crossover():
     ax1.legend(frameon=True)
 
     # Rechts: Positions-Loss im 16.384-Wortteile-Duell (je 4,0 h)
+    xmt, ymt = read_pos_csv("hybrid_mera_triton_base_long16384")
+    xtr, ytr = read_pos_csv("hybrid_triton_base_long16384")
     xh, yh = read_pos_csv("hybrid_rope_base_long16384")
-    xs, ys = read_pos_csv("hybrid_swiglu_base_long16384")
-    xm, ym = read_pos_csv("hybrid_mera_base_long16384")
     xt, yt = read_pos_csv("transformer_rope_base_long16384")
 
-    ax2.plot(xh, yh, "o-", color="#0284c7", lw=2.5, ms=6.5, label="Hybrid + RoPE (val 3,246 | 37,2k/s)")
-    ax2.plot(xs, ys, "^-", color="#059669", lw=2.0, ms=5.5, label="Hybrid + SwiGLU (val 3,262 | 35,6k/s)")
-    ax2.plot(xm, ym, "D-", color="#7c3aed", lw=2.0, ms=5.5, label="Hybrid + MERA (val 3,271 | 35,2k/s)")
+    ax2.plot(xmt, ymt, "D-", color="#7c3aed", lw=2.8, ms=6.5, label="Hybrid + MERA + SwiGLU + Triton (val 3,169 | 39,7k/s)")
+    ax2.plot(xtr, ytr, "o-", color="#0284c7", lw=2.2, ms=5.5, label="Hybrid + Triton (val 3,235 | 42,3k/s)")
+    ax2.plot(xh, yh, "^--", color="#059669", lw=1.8, ms=5, alpha=0.85, label="Hybrid + RoPE PyTorch (val 3,246 | 37,2k/s)")
     ax2.plot(xt, yt, "s--", color="#dc2626", lw=2.3, ms=6, label="Moderner RoPE-Transf. (val 3,289 | 25,1k/s)")
     ax2.set_title("B) 16.384-Wortteile-Duell: Fehler nach Textposition (4,0 h)")
     ax2.set_xlabel("Position im Dokument (Tausend Wortteile)")
     ax2.set_ylabel("Validierungs-Loss (niedriger = besser)")
-    ax2.set_ylim(3.05, 3.55)
-    ax2.legend(frameon=True, fontsize=8.5)
+    ax2.set_ylim(3.02, 3.55)
+    ax2.legend(frameon=True, fontsize=8.0, loc="upper right")
 
     fig.tight_layout()
     fig.savefig(os.path.join(OUT, "fig1_scaling_crossover.png"))
@@ -84,7 +84,8 @@ def fig1_scaling_crossover():
 
 def fig2_ablation_study():
     labels = [
-        "MERA-Entangler\n(hybrid_mera)",
+        "MERA + SwiGLU\n(hybrid_mera_swiglu)",
+        "Nur MERA-Entangler\n(hybrid_mera)",
         "Nur SwiGLU\n(hybrid_swiglu)",
         "Nur QKV-Resonanz\n(hybrid_qkv)",
         "QKV + SwiGLU\n(hybrid_v2)",
@@ -93,23 +94,23 @@ def fig2_ablation_study():
         "Stehende Welle\n(hybrid_standing)",
         "Bornsche Messung\n(hybrid_born)",
     ]
-    val_loss = [3.647, 3.710, 3.782, 3.784, 3.823, 3.826, 3.925, 4.444]
-    tps = [40.2, 43.3, 45.2, 44.0, 43.6, 37.7, 27.2, 30.9]
-    colors = ["#7c3aed", "#059669", "#0284c7", "#f59e0b", "#64748b", "#94a3b8", "#ef4444", "#b91c1c"]
+    val_loss = [3.635, 3.647, 3.710, 3.782, 3.784, 3.823, 3.826, 3.925, 4.444]
+    tps = [39.6, 40.2, 43.3, 45.2, 44.0, 43.6, 37.7, 27.2, 30.9]
+    colors = ["#6d28d9", "#7c3aed", "#059669", "#0284c7", "#f59e0b", "#64748b", "#94a3b8", "#ef4444", "#b91c1c"]
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.6, 5.8), dpi=180)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.6, 6.2), dpi=180)
     y = np.arange(len(labels))
 
     bars1 = ax1.barh(y, val_loss, color=colors, height=0.62)
     ax1.set_yticks(y)
-    ax1.set_yticklabels(labels, fontsize=9.5)
+    ax1.set_yticklabels(labels, fontsize=9.3)
     ax1.invert_yaxis()
     ax1.set_xlim(3.50, 4.62)
     ax1.axvline(3.823, color="#475569", ls=":", lw=1.4)
     ax1.set_xlabel("Validierungs-Loss nach 1,0 h (niedriger = besser)")
-    ax1.set_title("A) Qualität in der 1h-Ablationsstudie (8 Varianten, 8k)")
+    ax1.set_title("A) Qualität in der 1h-Ablationsstudie (9 Varianten, 8k)")
     for b, v in zip(bars1, val_loss):
-        ax1.text(v + 0.015, b.get_y() + b.get_height() / 2, f"{v:.3f}", va="center", fontweight="bold", fontsize=9.5)
+        ax1.text(v + 0.015, b.get_y() + b.get_height() / 2, f"{v:.3f}", va="center", fontweight="bold", fontsize=9.3)
 
     bars2 = ax2.barh(y, tps, color=colors, height=0.62)
     ax2.set_yticks(y)
@@ -119,7 +120,7 @@ def fig2_ablation_study():
     ax2.set_xlabel("Durchsatz (Tausend Wortteile / Sek.)")
     ax2.set_title("B) Trainings-Durchsatz (alle ~83,9–84,0 Mio. Parameter)")
     for b, v in zip(bars2, tps):
-        ax2.text(v + 0.8, b.get_y() + b.get_height() / 2, f"{v:.1f}k/s", va="center", fontweight="bold", fontsize=9.5)
+        ax2.text(v + 0.8, b.get_y() + b.get_height() / 2, f"{v:.1f}k/s", va="center", fontweight="bold", fontsize=9.3)
 
     fig.tight_layout()
     fig.savefig(os.path.join(OUT, "fig2_ablation_study.png"))

@@ -4,7 +4,18 @@
 
 **Autor:** Konrad Schaller  
 **Hardware:** Einzelne Consumer-GPU (NVIDIA GeForce RTX 4070, 12 GB VRAM)  
-**Framework:** PyTorch 2.7 (`bf16` + `torch.compile`)  
+**Framework:** PyTorch 2.7 (`bf16` + `torch.compile`) + eigener **Fused Triton-GPU-Kernel** (`wave_triton.py`)  
+
+---
+
+## Entwicklungsverlauf im Überblick
+
+Dieses Repository dokumentiert bewusst den **vollständigen, schrittweisen Forschungsprozess** – inklusive verworfener Ideen und ehrlicher Null-Ergebnisse:
+1. **Stufe 1 – Reine Wellen-Pyramide (`512 → 8k`):** Nachweis der linearen $O(T)$-Skalierung; verliert bei kurzen Texten (`512–4k`), überholt Transformer beim Tempo ab `~8k`.
+2. **Stufe 2 – Hybrid + RoPE (`8k → 16k`):** 2 punktuelle RoPE-Attention-Schichten (75 % weniger als im Vergleichs-Transformer) erreichen bei **16.384 Wortteilen den ersten Qualitäts-Kipppunkt** (`val_loss 3,246` vs. `3,289`, `+48 %` schneller).
+3. **Stufe 3 – 9-Varianten-Ablation (Klassisch & Quanten-Inspiriert):** SwiGLU, QKV-Resonanz, paralleler Scan, unitäres 3×3-Gatter, Bornsche Messung und **MERA-Entangler** einzeln getestet; schwache Ideen gestrichen und **MERA + SwiGLU** als klaren #1-Sieger identifiziert (`−0,188` Loss in 1 h).
+4. **Stufe 4 – Eigener Fused Triton-GPU-Kernel (`wave_triton.py`):** Verschmilzt den gesamten Dreiecks-Wellen-Schritt in einen einzigen SRAM-/Register-Kernel (mathematisch auf `~10⁻⁶` geprüft), senkt den VRAM (`−1,4` bis `−2,4 GB`) und hebt das 16k-Tempo auf **+58 % bis +69 %** gegenüber dem modernen RoPE-Transformer.
+5. **Endergebnis (`hybrid_mera_triton` bei 16.384 Wortteilen, 4,0 h):** **`val_loss 3,169` (Perplexität `23,8`) vs. Moderner RoPE-Transformer `3,289` (`26,8`)** – ein klarer Vorsprung von **`−0,120` Loss (`−3,0` PPL)** bei **+58 % höherem Durchsatz** auf einer einzelnen RTX 4070!
 
 ---
 
@@ -53,17 +64,19 @@ Alle Sprachmodelle wurden unter **streng fairen Bedingungen** trainiert und ausg
 | 8.192 | 3,9 h | Hybrid (ohne RoPE) | 83,9 Mio. | 43.642 | 613,0 Mio. | 3,312 | 27,4 |
 | 8.192 | 3,9 h | Reine Wellen-Pyramide | 84,8 Mio. | **45.393** *(+26 %)* | 637,6 Mio. | 3,693 | 40,1 |
 | 8.192 | 3,9 h | Einfacher Transformer (gelernte Pos.) | 87,6 Mio. | 37.293 | 523,8 Mio. | 4,133 | 62,4 |
-| **16.384** | **4,0 h** | **Hybrid + RoPE** 🥇 | 83,9 Mio. | **37.240** *(+48 %)* | **536,7 Mio.** | **3,246** | **25,7** |
-| **16.384** | **4,0 h** | **Hybrid + SwiGLU** 🥈 | 83,9 Mio. | **35.558** *(+42 %)* | **512,5 Mio.** | **3,262** | **26,1** |
-| **16.384** | **4,0 h** | **Hybrid + MERA-Entangler** 🥉 | 84,0 Mio. | **35.150** *(+40 %)* | **506,4 Mio.** | **3,271** | **26,3** |
-| **16.384** | **4,0 h** | Moderner Transformer (RoPE) | 81,3 Mio. | 25.093 | 361,7 Mio. | 3,289 | 26,8 |
+| **16.384** | **4,0 h** | **Hybrid + MERA + SwiGLU + Triton** 🥇 | 83,9 Mio. | **39.654** *(+58 %)* | **571,4 Mio.** | **3,169** | **23,8** |
+| **16.384** | **4,0 h** | **Hybrid + Triton** 🥈 | 83,9 Mio. | **42.320** *(+69 %)* | **609,8 Mio.** | **3,235** | **25,4** |
+| **16.384** | **4,0 h** | Hybrid + RoPE *(PyTorch)* | 83,9 Mio. | 37.240 *(+48 %)* | 536,7 Mio. | 3,246 | 25,7 |
+| **16.384** | **4,0 h** | Hybrid + SwiGLU *(PyTorch)* | 83,9 Mio. | 35.558 *(+42 %)* | 512,5 Mio. | 3,262 | 26,1 |
+| **16.384** | **4,0 h** | Hybrid + MERA *(PyTorch)* | 84,0 Mio. | 35.140 *(+40 %)* | 506,4 Mio. | 3,271 | 26,3 |
+| **16.384** | **4,0 h** | Moderner Transformer (RoPE + FlashAttn) | 81,3 Mio. | 25.093 | 361,7 Mio. | 3,289 | 26,8 |
 | **16.384** | **4,0 h** | Hybrid v2 (QKV + SwiGLU) | 83,9 Mio. | 22.673 *(VRAM-Spill)* | 326,8 Mio. | 3,417 | 30,5 |
 
-**Kernaussage:** Bei **16.384 Wortteilen** kippt das Rennen eindeutig zugunsten des Wellen-Hybrids. Gleich **drei unabhängige Hybrid-Varianten** (`hybrid_rope`, `hybrid_swiglu` und `hybrid_mera`) schlagen den modernen RoPE-Transformer auf derselben Consumer-GPU sowohl beim Durchsatz (**+40 % bis +48 %**) als auch beim Validierungs-Loss (**3,246 / 3,262 / 3,271** vs. **3,289**). Bei 8.192 Wortteilen setzt der quanten-inspirierte **MERA-Entangler** mit **3,179** (Perplexität **24,0**) einen neuen Hybrid-Rekord.
+**Kernaussage:** Bei **16.384 Wortteilen** schlagen gleich **fünf unabhängige Wellen-Hybrid-Läufe** den modernen RoPE-Transformer. Die Kombination unserer besten Architektur-Funde (**MERA-Entangler + SwiGLU**) mit dem eigenen **Fused Triton-GPU-Kernel** (`hybrid_mera_triton`) erreicht **`val_loss 3,169` (PPL `23,8`) vs. `3,289` (`26,8`)** – ein massiver Vorsprung von **`−0,120` Loss** bei **+58 % höherem Durchsatz** (`39,7k` vs. `25,1k` Wortteile/s), bis hinunter auf `3,079` bei Textposition 10k–12k.
 
 ---
 
-## 3. Systematische Ablationsstudie (8 Varianten, 1,0 h bei 8.192 Wortteilen)
+## 3. Systematische Ablationsstudie (9 Varianten, 1,0 h bei 8.192 Wortteilen)
 
 Um gezielt zu prüfen, welche klassischen und quanten-inspirierten Erweiterungen wirklich helfen und welche bremsen, wurden alle Varianten **einzeln** bei exakt gleicher Parameterzahl (~83,9–84,0 Mio.) und gleichem 1,0-Stunden-Budget getestet:
 
@@ -71,11 +84,12 @@ Um gezielt zu prüfen, welche klassischen und quanten-inspirierten Erweiterungen
 
 | Variante (1,0 h, 8.192 Wortteile) | Parameter | Tempo (Wortteile/s) | `val_loss` ↓ | Δ zur Referenz | Fazit |
 |---|---:|---:|---:|---:|---|
-| **MERA-Entangler (`hybrid_mera`)** 🥇 | 84,0 Mio. | 40.168 | **3,647** | **−0,176** | **Klarer #1-Sieger!** Kausale unitäre 2-Site-Verschränkung über Dreiecksgrenzen; neuer 8k-Rekord (`3,179`) |
-| **Nur SwiGLU (`hybrid_swiglu`)** 🥈 | 83,9 Mio. | 43.314 | **3,710** | **−0,113** | Starke #2 ohne Mehrbedarf bei Parametern oder VRAM |
+| **MERA + SwiGLU (`hybrid_mera_swiglu`)** 🥇 | 83,9 Mio. | 39.639 | **3,635** | **−0,188** | **Gesamt-#1!** Vereint beide Sieger verlustfrei; Basis für `hybrid_mera_triton` (`3,169` bei 16k) |
+| **Nur MERA-Entangler (`hybrid_mera`)** 🥈 | 84,0 Mio. | 40.168 | **3,647** | **−0,176** | Kausale unitäre 2-Site-Verschränkung über Dreiecksgrenzen; bester 8k-Hybrid (`3,179`) |
+| **Nur SwiGLU (`hybrid_swiglu`)** 🥉 | 83,9 Mio. | 43.314 | **3,710** | **−0,113** | Starker Gewinn ohne Mehrbedarf bei Parametern oder VRAM |
 | Nur QKV-Resonanz (`hybrid_qkv`) | 83,9 Mio. | **45.171** | 3,782 | −0,041 | Schnell bei 8k, aber schrumpft MLP-Kapazität & verursacht VRAM-Spill bei 16k |
 | Kombi QKV + SwiGLU (`hybrid_v2`) | 83,9 Mio. | 43.951 | 3,784 | −0,039 | Kombination verliert gegen SwiGLU allein & bremst bei 16k massiv ein |
-| Referenz (`hybrid_rope`) | 83,9 Mio. | 43.607 | 3,823 | ±0,000 | Bleibt über 4 h bei 16k der schnellste & beste Gesamt-Sieger (`3,246`) |
+| Referenz (`hybrid_rope`) | 83,9 Mio. | 43.607 | 3,823 | ±0,000 | Saubere Basislinie (`3,246` bei 16k; `3,235` mit Triton) |
 | Unitäres 3×3-Gatter (`hybrid_unitary`) | 84,0 Mio. | 37.666 | 3,826 | +0,003 | Verworfen – kein Qualitätsgewinn, −14 % langsamer |
 | Stehende Welle (`hybrid_standing`) | 84,0 Mio. | 27.213 *(−38 %)* | 3,925 | +0,102 | Verworfen – Parallel-Scan ohne eigenen CUDA-Kernel zu langsam |
 | Bornsche Mess-Regel (`hybrid_born`) | 83,9 Mio. | 30.868 | 4,444 | +0,621 | Verworfen – Quadrieren des Betrags verliert Phasen-Vorzeichen |

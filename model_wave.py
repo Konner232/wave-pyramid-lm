@@ -26,6 +26,7 @@ from dataclasses import dataclass
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.utils.checkpoint
 
 
 @dataclass
@@ -49,6 +50,7 @@ class WaveConfig:
     use_mera_entangler: bool = False  # Quantum 1: kausaler 2-Site unitärer MERA-Entangler über Dreiecksgrenzen
     use_unitary_gate: bool = False    # Quantum 2: exaktes unitäres 3x3 Householder-Quanten-Gatter im Dreieck
     use_born_readout: bool = False    # Quantum 3: Bornsche Mess-Regel log(|<phi_i | psi_t>|^2) am Ausgang
+    use_triton: bool = False          # Fused Triton-GPU-Kernel für den Dreiecks-Wellen-Schritt (halber VRAM!)
 
 
 def _mera_entangle(nr: torch.Tensor, ni: torch.Tensor, m_out: torch.Tensor, ent_off: int):
@@ -134,6 +136,7 @@ class WavePyramidLevel(nn.Module):
         self.use_standing = cfg.use_standing_wave
         self.use_mera = cfg.use_mera_entangler
         self.use_unitary = cfg.use_unitary_gate
+        self.use_triton = cfg.use_triton
         if self.use_mera:
             # Quantum 1: MERA-Entangler verschränkt benachbarte Positionen über Dreiecksgrenzen (unitär!)
             self.mera_proj = nn.Linear(2 * D, 2 * D)
@@ -197,63 +200,73 @@ class WavePyramidLevel(nn.Module):
             nr_s, ni_s = nr * src, ni * src
         else:
             nr_s, ni_s = nr, ni
-        Sr = torch.stack([nr_s, shift_right(nr_s, d), shift_right(nr_s, 2 * d)])
-        Si = torch.stack([ni_s, shift_right(ni_s, d), shift_right(ni_s, 2 * d)])
-        if self.selective:
-            th = theta.view(B, T, 3, D).permute(2, 0, 1, 3)  # (3,B,T,D)
-            cr, ci = torch.cos(th), torch.sin(th)
-            wr, wi = wr * cr - wi * ci, wr * ci + wi * cr     # statische * dynamische Phase
-        if self.use_unitary:
-            # Quantum 2: Exaktes unitäres 3x3 Householder-Quanten-Gatter U = D_phase * (I - 2 v v^H / ||v||^2)
-            # Erhält die gesamte Wellen-Energie im Dreieck exakt (||U z||^2 = ||z||^2)!
-            vr = self.hh_re.view(3, 1, 1, D)
-            vi = self.hh_im.view(3, 1, 1, D)
-            v_norm2 = (vr * vr + vi * vi).sum(0, keepdim=True) + 1e-6
-            # v^H * S = sum_j conj(v_j) * S_j
-            dot_r = (vr * Sr + vi * Si).sum(0, keepdim=True) / v_norm2
-            dot_i = (vr * Si - vi * Sr).sum(0, keepdim=True) / v_norm2
-            # H * S = S - 2 * v * (v^H S)
-            hr = Sr - 2.0 * (vr * dot_r - vi * dot_i)
-            hi = Si - 2.0 * (vr * dot_i + vi * dot_r)
-            # Phasen-Diagonale e^{i*gamma} (ebenfalls streng unitär)
-            ph = self.hh_phase.view(3, 1, 1, D)
-            cp, sp = torch.cos(ph), torch.sin(ph)
-            Ur = hr * cp - hi * sp
-            Ui = hr * sp + hi * cp
+
+        if self.use_triton and self.selective and (not self.use_qkv) and (not self.use_unitary):
+            # Fused Triton-GPU-Kernel: 1 einziger SRAM-Durchlauf statt ~15 VRAM-Kopien!
+            from wave_triton import fused_wave_triangle
+            out_r, out_i = fused_wave_triangle(
+                nr_s, ni_s, theta, gate_out, self.w_re, self.w_im, self.vote_temp, self.mod_bias, d, H
+            )
+            re = re + self.drop(out_r)
+            im = im + self.drop(out_i)
         else:
-            Ur = Sr * wr - Si * wi
-            Ui = Sr * wi + Si * wr
+            Sr = torch.stack([nr_s, shift_right(nr_s, d), shift_right(nr_s, 2 * d)])
+            Si = torch.stack([ni_s, shift_right(ni_s, d), shift_right(ni_s, 2 * d)])
+            if self.selective:
+                th = theta.view(B, T, 3, D).permute(2, 0, 1, 3)  # (3,B,T,D)
+                cr, ci = torch.cos(th), torch.sin(th)
+                wr, wi = wr * cr - wi * ci, wr * ci + wi * cr     # statische * dynamische Phase
+            if self.use_unitary:
+                # Quantum 2: Exaktes unitäres 3x3 Householder-Quanten-Gatter U = D_phase * (I - 2 v v^H / ||v||^2)
+                # Erhält die gesamte Wellen-Energie im Dreieck exakt (||U z||^2 = ||z||^2)!
+                vr = self.hh_re.view(3, 1, 1, D)
+                vi = self.hh_im.view(3, 1, 1, D)
+                v_norm2 = (vr * vr + vi * vi).sum(0, keepdim=True) + 1e-6
+                # v^H * S = sum_j conj(v_j) * S_j
+                dot_r = (vr * Sr + vi * Si).sum(0, keepdim=True) / v_norm2
+                dot_i = (vr * Si - vi * Sr).sum(0, keepdim=True) / v_norm2
+                # H * S = S - 2 * v * (v^H S)
+                hr = Sr - 2.0 * (vr * dot_r - vi * dot_i)
+                hi = Si - 2.0 * (vr * dot_i + vi * dot_r)
+                # Phasen-Diagonale e^{i*gamma} (ebenfalls streng unitär)
+                ph = self.hh_phase.view(3, 1, 1, D)
+                cp, sp = torch.cos(ph), torch.sin(ph)
+                Ur = hr * cp - hi * sp
+                Ui = hr * sp + hi * cp
+            else:
+                Ur = Sr * wr - Si * wi
+                Ui = Sr * wi + Si * wr
 
-        # 2) Gewichtung der 3 Ecken: entweder gerichtete QKV-Resonanz (Upgrade 1) oder Dreiecks-Voting
-        Ur_h = Ur.view(3, B, T, H, dh)
-        Ui_h = Ui.view(3, B, T, H, dh)
-        scale = 1.0 / math.sqrt(dh)
-        if self.use_qkv:
-            qr, qi, kr, ki = self.qk_proj(n_cat).chunk(4, dim=-1)
-            Kr = torch.stack([kr, shift_right(kr, d), shift_right(kr, 2 * d)]).view(3, B, T, H, dh)
-            Ki = torch.stack([ki, shift_right(ki, d), shift_right(ki, 2 * d)]).view(3, B, T, H, dh)
-            qr_h = qr.view(1, B, T, H, dh)
-            qi_h = qi.view(1, B, T, H, dh)
-            # Gerichtete Resonanz: Empfänger-Query fragt die 3 Sender-Keys ab
-            votes = ((qr_h * Kr + qi_h * Ki).sum(-1)) * scale            # (3,B,T,H)
-        else:
-            c01 = ((Ur_h[0] * Ur_h[1] + Ui_h[0] * Ui_h[1]).sum(-1)) * scale
-            c12 = ((Ur_h[1] * Ur_h[2] + Ui_h[1] * Ui_h[2]).sum(-1)) * scale
-            c02 = ((Ur_h[0] * Ur_h[2] + Ui_h[0] * Ui_h[2]).sum(-1)) * scale
-            votes = torch.stack([c01 + c02, c01 + c12, c12 + c02])       # (3,B,T,H)
-        gate = F.softmax(votes.float() * self.vote_temp, dim=0).to(re.dtype).unsqueeze(-1)
+            # 2) Gewichtung der 3 Ecken: entweder gerichtete QKV-Resonanz (Upgrade 1) oder Dreiecks-Voting
+            Ur_h = Ur.view(3, B, T, H, dh)
+            Ui_h = Ui.view(3, B, T, H, dh)
+            scale = 1.0 / math.sqrt(dh)
+            if self.use_qkv:
+                qr, qi, kr, ki = self.qk_proj(n_cat).chunk(4, dim=-1)
+                Kr = torch.stack([kr, shift_right(kr, d), shift_right(kr, 2 * d)]).view(3, B, T, H, dh)
+                Ki = torch.stack([ki, shift_right(ki, d), shift_right(ki, 2 * d)]).view(3, B, T, H, dh)
+                qr_h = qr.view(1, B, T, H, dh)
+                qi_h = qi.view(1, B, T, H, dh)
+                # Gerichtete Resonanz: Empfänger-Query fragt die 3 Sender-Keys ab
+                votes = ((qr_h * Kr + qi_h * Ki).sum(-1)) * scale            # (3,B,T,H)
+            else:
+                c01 = ((Ur_h[0] * Ur_h[1] + Ui_h[0] * Ui_h[1]).sum(-1)) * scale
+                c12 = ((Ur_h[1] * Ur_h[2] + Ui_h[1] * Ui_h[2]).sum(-1)) * scale
+                c02 = ((Ur_h[0] * Ur_h[2] + Ui_h[0] * Ui_h[2]).sum(-1)) * scale
+                votes = torch.stack([c01 + c02, c01 + c12, c12 + c02])       # (3,B,T,H)
+            gate = F.softmax(votes.float() * self.vote_temp, dim=0).to(re.dtype).unsqueeze(-1)
 
-        # 3) Überlagerung (Interferenz) der gewichteten Wellen
-        yr = (gate * Ur_h).sum(0).reshape(B, T, D)
-        yi = (gate * Ui_h).sum(0).reshape(B, T, D)
+            # 3) Überlagerung (Interferenz) der gewichteten Wellen
+            yr = (gate * Ur_h).sum(0).reshape(B, T, D)
+            yi = (gate * Ui_h).sum(0).reshape(B, T, D)
 
-        # 4) modReLU: Amplitude nichtlinear, Phase bleibt
-        amp = torch.sqrt(yr * yr + yi * yi + 1e-4)
-        s = F.relu(amp + self.mod_bias) / amp
-        if self.selective:
-            s = s * 2.0 * torch.sigmoid(gate_out)
-        re = re + self.drop(yr * s)
-        im = im + self.drop(yi * s)
+            # 4) modReLU: Amplitude nichtlinear, Phase bleibt
+            amp = torch.sqrt(yr * yr + yi * yi + 1e-4)
+            s = F.relu(amp + self.mod_bias) / amp
+            if self.selective:
+                s = s * 2.0 * torch.sigmoid(gate_out)
+            re = re + self.drop(yr * s)
+            im = im + self.drop(yi * s)
 
         # 4b) Upgrade 3: Gedämpfte komplexe stehende Welle (lückenlos über den gesamten Text)
         if self.use_standing:
