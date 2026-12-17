@@ -1,0 +1,38 @@
+# WavePyramidLM (Konrad Schaller, 2026)
+
+> Complex-valued wave interference, causal 3-way pyramid (3^k dilations), pairwise triangle coherence voting, MERA 2-site unitary entangler, and a custom Fused Triton GPU kernel (`wave_triton.py`) for linear-time O(T) long-sequence modeling.
+
+## Key Verified Results (Single NVIDIA RTX 4070, 12 GB VRAM, 81–84M Params)
+
+- **16,384-Token Language Modeling (4.0 h equal wall-clock, 548.7M train tokens German Wikipedia >12k chars):**
+  - `hybrid_mera_triton` (WavePyramidLM + MERA + SwiGLU + custom Triton kernel): **val_loss 3.169 (PPL 23.8) at 39,654 tok/s**
+  - `hybrid_gdn` (matched 84.2M Gated DeltaNet Hybrid using official `flash-linear-attention` Triton kernel, identical 9+2 hybrid layout): **val_loss 3.191 (PPL 24.3) at 24,843 tok/s**
+  - `hybrid_triton` (WavePyramidLM + custom Triton kernel): **val_loss 3.235 (PPL 25.4) at 42,320 tok/s**
+  - `transformer_rope` (Modern RoPE Transformer + FlashAttention-2): **val_loss 3.289 (PPL 26.8) at 25,093 tok/s**
+  - **Headline:** `hybrid_mera_triton` beats BOTH the Modern RoPE Transformer (−0.120 loss, +58% throughput) and a matched SOTA Gated DeltaNet Hybrid (−0.022 loss, +60% throughput) under equal wall-clock compute at 16k context.
+  - **Honest nuance:** Per token seen, Gated DeltaNet is more sample-efficient (3.191 in 358.1M tokens); WavePyramidLM eliminates the H×d_h×d_h recurrent state matrix, running +60% faster and winning both overall wall-clock loss (3.169) and deep-context loss at positions 10k–12k (3.079 vs. 3.145).
+
+- **9-Variant 1-Hour Ablation Study (8,192 tokens, ~83.9–84.0M params):**
+  - `hybrid_mera_swiglu` 3.635 (−0.188) > `hybrid_mera` 3.647 (−0.176) > `hybrid_swiglu` 3.710 (−0.113) > `hybrid_qkv` 3.782 > `hybrid_v2` 3.784 > `hybrid_rope` baseline 3.823 > `hybrid_unitary` 3.826 > `hybrid_standing` 3.925 > `hybrid_born` 4.444.
+
+- **Cross-Domain Benchmarks:**
+  - Raw Audio (Speech Commands v0.02, 16,000 raw samples/clip): Pure Wave 2.41× faster, Hybrid 1.56× faster than RoPE Transformer; on shorter 1,999-frame clips RoPE Transformer wins accuracy (79.19% vs. 72.02% Hybrid vs. 64.09% Pure Wave), confirming the same long-sequence scaling law.
+  - Crypto Minute Bars (BTC/ETH 2019–2026, leak-free with 60m embargo): honest null result (~0.01–0.03 test IC, negative after 0.1% fees for all models).
+
+- **Experimental 4B Layer-Grafting Proof-of-Concept (`graft/`):**
+  - Replaced 27/36 Self-Attention layers in `Qwen3-4B` (Apache 2.0) with `WaveAttentionAdapter` (`wave_triton.py`, −75% KV-cache) on a single 12 GB RTX 4070 (< 8.0 GB VRAM).
+  - Reached avg. layer cosine similarity 0.9034 in 65 min and prose KL 0.172 / PPL 3.43–4.94 after ~25M tokens (~7.5 h), demonstrating drop-in compatibility and runnable German/Python generation. Not released as a production chat checkpoint because full 4B chat fidelity requires multi-billion-token budgets (cf. MambaInLlama).
+
+## Key Files
+- `README.md` (English full report) & `README_DE.md` (German full report)
+- `wave_triton.py`: Custom Fused Triton forward & deterministic backward GPU kernel (verified to <= 1.3e-6 float32 relative gradient error)
+- `model_wave.py`: Complete WavePyramidLM architecture & ablation switches
+- `model_gdn.py`: Matched Gated DeltaNet Hybrid baseline (`flash-linear-attention`)
+- `graft/wave_qwen.py`: Drop-in `WaveAttentionAdapter` for Qwen3-4B layer grafting
+- `docs/figures/fig1_scaling_crossover.png`: Scaling crossover & 16k head-to-head plot
+- `docs/figures/fig2_ablation_study.png`: 9-variant ablation study plot
+
+## Repository & License
+- GitHub: https://github.com/Konner232/wave-pyramid-lm
+- Author: Konrad Schaller
+- License: Non-Commercial Research & Evaluation License (commercial use requires written permission from Konrad Schaller)

@@ -19,3 +19,5 @@ GITHUB_ANLEITUNG.md
 IDEEN.md
 ergebnis_*.txt
 run_*.bat
+graft/checkpoints/
+graft/*.jsonl
